@@ -36,6 +36,11 @@ Close the Antigravity application entirely. Open your terminal (or Command Promp
 npx antigravity-rtl-patch patch
 ```
 
+*Or run directly from the latest GitHub source:*
+```bash
+npx github:VaFa1726/antigravity-rtl-patcher patch
+```
+
 *The tool will automatically locate your Antigravity installation, create a safe backup, and inject the smart RTL engine. If the app cannot be found automatically, the patcher will politely ask you to enter the installation path manually.*
 
 ### 2. Updating to the Latest Version

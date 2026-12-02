@@ -1,36 +1,36 @@
-/* ANTIGRAVITY_RTL_PATCH_v1.0.7 */
+/* ANTIGRAVITY_RTL_PATCH_v1.0.10 */
+{
+const __rtlTargetContents =
+    typeof getHubWebContents === 'function' ? getHubWebContents(win) : win.webContents;
 
-win.webContents.on('console-message', (event, ...args) => {
-    let message = '';
-    if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
-        message = args[0].message;
-    } else {
-        message = args[1];
-    }
-    
-    if (typeof message === 'string' && message.startsWith('RTL_CONFIG_SAVE:')) {
+if (__rtlTargetContents && typeof __rtlTargetContents.on === 'function') {
+    __rtlTargetContents.on('console-message', (event, ...args) => {
+        const message =
+            (event && typeof event.message === 'string' && event.message) ||
+            (args[0] && typeof args[0].message === 'string' && args[0].message) ||
+            (typeof args[1] === 'string' ? args[1] : '');
+
+        if (typeof message === 'string' && message.startsWith('RTL_CONFIG_SAVE:')) {
+            try {
+                const configData = message.substring(16);
+                const configPath = require('path').join(require('os').homedir(), '.antigravity-rtl.json');
+                require('fs').writeFileSync(configPath, configData, 'utf8');
+            } catch (err) {}
+        }
+    });
+
+    __rtlTargetContents.on('dom-ready', () => {
         try {
-            const configData = message.substring(16);
-            const configPath = require('path').join(require('os').homedir(), '.antigravity-rtl.json');
-            require('fs').writeFileSync(configPath, configData, 'utf8');
-        } catch (err) {}
-    }
-});
+            let rtlConfig = { enabled: true };
+            try {
+                const configPath = require('path').join(require('os').homedir(), '.antigravity-rtl.json');
+                if (require('fs').existsSync(configPath)) {
+                    const cfg = JSON.parse(require('fs').readFileSync(configPath, 'utf8'));
+                    rtlConfig = { ...rtlConfig, ...cfg };
+                }
+            } catch (err) {}
 
-void win.loadURL(url);
-
-win.webContents.on('dom-ready', () => {
-    try {
-        let rtlConfig = { enabled: true };
-        try {
-            const configPath = require('path').join(require('os').homedir(), '.antigravity-rtl.json');
-            if (require('fs').existsSync(configPath)) {
-                const cfg = JSON.parse(require('fs').readFileSync(configPath, 'utf8'));
-                rtlConfig = { ...rtlConfig, ...cfg };
-            }
-        } catch (err) {}
-        
-        win.webContents.executeJavaScript(`
+            __rtlTargetContents.executeJavaScript(`
             (function initRTL() {
                 if (window.__RTL_LOADED__) return;
                 window.__RTL_LOADED__ = true;
@@ -471,8 +471,10 @@ win.webContents.on('dom-ready', () => {
                 });
             })();
         `).catch(err => console.error('[RTL] Injection failed:', err));
-        
-    } catch (error) {
-        console.error('[RTL] Init error:', error);
-    }
-});
+
+        } catch (error) {
+            console.error('[RTL] Init error:', error);
+        }
+    });
+}
+}

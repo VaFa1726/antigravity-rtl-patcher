@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.10] - 2026-12-02
+
+### 🐛 Fixed
+- **Antigravity 2.x Compatibility (`loadHubWindowUrl`)**: Updated injection anchor detection to support newer Antigravity builds (`WebContentsView` + `loadHubWindowUrl`) while preserving full backward compatibility with classic `win.loadURL(url)` builds.
+- **Hub `WebContents` & Electron 44 `console-message` Support**: Payload now resolves `getHubWebContents(win)` when present (falling back to `win.webContents`) and handles Electron 35+/44 `console-message` event objects (`event.message`) so RTL settings persistence (`~/.antigravity-rtl.json`) continues working reliably.
+- **DevTools Enablement**: Updated DevTools patch regex to also handle `debugConsole_1.isDebugConsoleEnabled()`.
+- **Accurate CLI Result & Exit Status**: `patch` no longer prints `"Antigravity patched successfully!"` when `patchAsar` skips or fails (e.g., unsupported anchor), and exits with a non-zero error when no installation could be patched.
+- **Safe String Replacement**: Uses a replacer function when injecting payload into `utils.js` to avoid `$` replacement-pattern escaping issues.
+
 ## [1.0.9] - 2026-09-08
 
 ### 🔧 Enhanced

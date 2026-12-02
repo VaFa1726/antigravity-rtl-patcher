@@ -13,7 +13,26 @@ const { version: currentVersion } = require('../package.json');
 const PATCH_MARKER = `/* ANTIGRAVITY_RTL_PATCH_v${currentVersion} */`;
 const ANY_PATCH_MARKER_REGEX = /\/\* ANTIGRAVITY_RTL_PATCH_[^\*]+ \*\//;
 const BACKUP_SUFFIX = '.agy-rtl-backup';
-const INJECTION_ANCHOR = 'void win.loadURL(url);';
+const INJECTION_ANCHOR_PATTERNS = [
+  // Antigravity >= 2.x (WebContentsView / authBootstrap flow inside createWindow)
+  /^[ \t]*(?:void|await)?[ \t]*loadHubWindowUrl\s*\(\s*win\b[^;]*;/m,
+  // Classic Antigravity (direct BrowserWindow loadURL inside createWindow)
+  /^[ \t]*void[ \t]+win\.loadURL\s*\([^;]*;/m,
+];
+
+/**
+ * Find the window-loading statement inside createWindow where the RTL hooks
+ * should be attached. Preserves the matched statement untouched.
+ */
+function findInjectionAnchor(utilsContent) {
+  for (const pattern of INJECTION_ANCHOR_PATTERNS) {
+    const match = utilsContent.match(pattern);
+    if (match) {
+      return match[0];
+    }
+  }
+  return null;
+}
 
 /**
  * Check if an extracted directory has the RTL patch installed
@@ -94,7 +113,7 @@ async function patchAsar(installation, spinner, force = false) {
     if (patchState.patched && patchState.isCurrent && !force) {
       spinner.info(`Already patched with latest version (v${currentVersion})! Use -f or --force to re-apply.`);
       await fs.remove(tmpDir);
-      return;
+      return { status: 'already_patched' };
     }
 
     // If already patched with an older version or force requested, restore clean files from backup
@@ -114,7 +133,7 @@ async function patchAsar(installation, spinner, force = false) {
     if (!utilsPath) {
       spinner.warn('utils.js not found - unsupported Antigravity version');
       await fs.remove(tmpDir);
-      return;
+      return { status: 'unsupported', reason: 'utils.js not found' };
     }
 
     spinner.succeed('Found: ' + chalk.gray(path.relative(tmpDir, utilsPath)));
@@ -124,10 +143,11 @@ async function patchAsar(installation, spinner, force = false) {
     let utilsContent = await fs.readFile(utilsPath, 'utf-8');
 
     // 6. Check for injection anchor
-    if (!utilsContent.includes(INJECTION_ANCHOR)) {
+    const matchedAnchor = findInjectionAnchor(utilsContent);
+    if (!matchedAnchor) {
       spinner.warn('Injection anchor not found - this Antigravity version may not be supported');
       await fs.remove(tmpDir);
-      return;
+      return { status: 'unsupported', reason: 'Injection anchor not found' };
     }
 
     // 7. Read injection payload
@@ -137,14 +157,16 @@ async function patchAsar(installation, spinner, force = false) {
     // Ensure payload has the versioned patch marker
     payload = payload.replace(ANY_PATCH_MARKER_REGEX, PATCH_MARKER);
 
-    // 8. Inject payload (replace the anchor line with payload)
-    utilsContent = utilsContent.replace(INJECTION_ANCHOR, payload);
+    // 8. Inject payload right before the matched load call (preserving the original call)
+    utilsContent = utilsContent.replace(
+      matchedAnchor,
+      () => `${payload}\n\n${matchedAnchor}`
+    );
 
     // 9. Force enable DevTools for debugging
-    utilsContent = utilsContent.replace(
-      /devTools:\s*!electron_1?\.app\.isPackaged/g,
-      'devTools: true'
-    );
+    utilsContent = utilsContent
+      .replace(/devTools:\s*!electron_1?\.app\.isPackaged/g, 'devTools: true')
+      .replace(/devTools:\s*\(0,\s*debugConsole_1\.isDebugConsoleEnabled\)\(\)/g, 'devTools: true');
 
     // 10. Write modified utils.js
     await fs.writeFile(utilsPath, utilsContent, 'utf-8');
@@ -156,6 +178,8 @@ async function patchAsar(installation, spinner, force = false) {
     await delay(300);
     await asar.createPackage(tmpDir, asarPath);
     spinner.succeed('Repacked successfully');
+
+    return { status: 'patched' };
 
   } finally {
     // Cleanup
@@ -229,14 +253,36 @@ async function patch(customPath, skipUpdateCheck = false, force = false) {
 
   spinner.succeed('Found ' + installations.length + ' installation(s)');
 
+  let patchedCount = 0;
+  let alreadyPatchedCount = 0;
+  let failedCount = 0;
+
   for (const inst of installations) {
     console.log(chalk.cyan('\n  Patching: ') + chalk.white(inst.basePath));
     checkPermissions(inst.basePath);
-    await patchAsar(inst, ora(), force);
+    const result = await patchAsar(inst, ora(), force);
+    if (result?.status === 'patched') {
+      patchedCount++;
+    } else if (result?.status === 'already_patched') {
+      alreadyPatchedCount++;
+    } else {
+      failedCount++;
+    }
   }
 
-  console.log(chalk.green.bold('\n  ✨ Antigravity patched successfully!'));
-  console.log(chalk.cyan('  Restart Antigravity and press Ctrl + E to toggle RTL mode.\n'));
+  if (patchedCount > 0) {
+    console.log(chalk.green.bold('\n  ✨ Antigravity patched successfully!'));
+    console.log(chalk.cyan('  Restart Antigravity and press Ctrl + E to toggle RTL mode.\n'));
+  }
+
+  if (failedCount > 0) {
+    if (patchedCount === 0 && alreadyPatchedCount === 0) {
+      throw new Error('Could not apply RTL patch to any detected Antigravity installation');
+    }
+    console.log(chalk.yellow(`\n  ⚠ ${failedCount} installation(s) could not be patched.\n`));
+  } else if (patchedCount === 0 && alreadyPatchedCount > 0) {
+    console.log(chalk.cyan('\n  All detected installation(s) are already patched with the latest version.\n'));
+  }
 }
 
 /**
@@ -328,11 +374,11 @@ async function status(customPath) {
     let patchVersion = null;
 
     try {
-      const files = asar.listPackage(inst.asarPath);
-      const utilsSubpath = files.find(f => {
-        const normalized = f.replace(/\\/g, '/');
-        return normalized.endsWith('/utils.js') && !normalized.includes('node_modules');
-      });
+      const files = asar.listPackage(inst.asarPath).map(f => f.replace(/\\/g, '/'));
+      const preferredPaths = ['/dist/utils.js', '/out/utils.js', '/app/utils.js', '/src/utils.js'];
+      const utilsSubpath =
+        preferredPaths.find(p => files.includes(p)) ||
+        files.find(normalized => normalized.endsWith('/utils.js') && !normalized.includes('node_modules'));
 
       if (utilsSubpath) {
         const cleanSubpath = utilsSubpath.replace(/^\//, '');
